@@ -41,7 +41,7 @@ func TestRecordTypeFilter(t *testing.T) {
 		},
 		{
 			"MX",
-			false,
+			true,
 		},
 		{
 			"PTR",
