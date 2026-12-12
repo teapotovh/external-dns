@@ -478,6 +478,39 @@ func TestAffixNameMapper_RecordTypeInAffix(t *testing.T) {
 	}
 }
 
+func TestAffixNameMapper_ToRootTXTName(t *testing.T) {
+	mapper := NewAffixNameMapper("", "", "")
+
+	for _, recordType := range supportedRecords {
+		t.Run(recordType, func(t *testing.T) {
+			want := "reg-" + strings.ToLower(recordType) + ".example.com"
+			assert.Equal(t, want, mapper.ToRootTXTName("example.com", recordType))
+		})
+	}
+}
+
+func TestAffixNameMapper_ToEndpointNameFromRoot(t *testing.T) {
+	mapper := NewAffixNameMapper("", "", "")
+
+	for _, recordType := range supportedRecords {
+		t.Run(recordType, func(t *testing.T) {
+			txtName := "reg-" + strings.ToLower(recordType) + ".example.com"
+			dns, gotType, ok := mapper.ToEndpointNameFromRoot(txtName)
+
+			assert.True(t, ok)
+			assert.Equal(t, "example.com", dns)
+			assert.Equal(t, recordType, gotType)
+		})
+	}
+
+	for _, txtName := range []string{"reg-unknown.example.com", "a-example.com"} {
+		t.Run(txtName, func(t *testing.T) {
+			_, _, ok := mapper.ToEndpointNameFromRoot(txtName)
+			assert.False(t, ok)
+		})
+	}
+}
+
 func TestToEndpointNameNewTXT(t *testing.T) {
 	tests := []struct {
 		name       string

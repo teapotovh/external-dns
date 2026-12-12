@@ -17,6 +17,7 @@ limitations under the License.
 package mapper
 
 import (
+	"slices"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -40,6 +41,7 @@ type AffixNameMapper struct {
 
 const (
 	recordTemplate = "%{record_type}"
+	rootTXTLabel   = "reg-"
 )
 
 var (
@@ -114,6 +116,26 @@ func (a AffixNameMapper) ToTXTName(dns, recordType string) string {
 	}
 
 	return prefix + parts[0] + suffix + "." + parts[1]
+}
+
+// ToRootTXTName returns an ownership TXT name that stays inside the zone for an apex record.
+func (a AffixNameMapper) ToRootTXTName(dns, recordType string) string {
+	return rootTXTLabel + strings.ToLower(recordType) + "." + strings.ToLower(dns)
+}
+
+// ToEndpointNameFromRoot parses an ownership TXT name created by ToRootTXTName.
+func (a AffixNameMapper) ToEndpointNameFromRoot(dns string) (string, string, bool) {
+	label, name, ok := strings.Cut(strings.ToLower(dns), ".")
+	if !ok || !strings.HasPrefix(label, rootTXTLabel) {
+		return "", "", false
+	}
+
+	recordType := strings.ToUpper(strings.TrimPrefix(label, rootTXTLabel))
+	if !slices.Contains(supportedRecords, recordType) {
+		return "", "", false
+	}
+
+	return name, recordType, true
 }
 
 func (a AffixNameMapper) recordTypeInAffix() bool {

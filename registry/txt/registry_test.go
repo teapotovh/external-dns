@@ -61,13 +61,24 @@ type countingFilterProvider struct {
 }
 
 const (
-	testZone = "test-zone.example.org"
-)
-
-const (
+	testZone      = "test-zone.example.org"
 	storedDNSName = "foo." + testZone
 	storedTXTName = "cname-foo." + testZone
 )
+
+var rootTXTRecordTypes = []string{
+	endpoint.RecordTypeA,
+	endpoint.RecordTypeAAAA,
+	endpoint.RecordTypeCNAME,
+	endpoint.RecordTypeNS,
+	endpoint.RecordTypeMX,
+	endpoint.RecordTypePTR,
+	endpoint.RecordTypeSRV,
+	endpoint.RecordTypeNAPTR,
+	endpoint.RecordTypeTXT,
+	endpoint.RecordTypeDNAME,
+	endpoint.RecordTypeTLSA,
+}
 
 func TestTXTRegistry(t *testing.T) {
 	t.Run("TestNewTXTRegistry", testTXTRegistryNew)
@@ -1739,83 +1750,144 @@ func (zoneFilterProvider) GetDomainFilter() endpoint.DomainFilterInterface {
 	return endpoint.NewDomainFilter([]string{testZone})
 }
 
-func TestRecordsSkipsForceUpdateForTXTOutsideZones(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		dns              string
-		forceUpdate      bool
-		expectedWarnings int
-	}{
-		{name: "apex", dns: testZone, expectedWarnings: 1},
-		{name: "subdomain", dns: "foo." + testZone, forceUpdate: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := inmemory.NewInMemoryProvider()
-			require.NoError(t, p.CreateZone(testZone))
-			// Legacy-format TXT at the record name: ownership resolves, the new-format TXT is missing.
-			require.NoError(t, p.ApplyChanges(t.Context(), &plan.Changes{
-				Create: []*endpoint.Endpoint{
-					newEndpointWithOwner(tc.dns, "1.2.3.4", endpoint.RecordTypeA, ""),
-					newEndpointWithOwner(tc.dns, "\"heritage=external-dns,external-dns/owner=owner\"", endpoint.RecordTypeTXT, ""),
-				},
-			}))
-			r, err := newRegistry(zoneFilterProvider{p}, "", "", "owner", 0, "", []string{endpoint.RecordTypeA}, nil, false, nil, "")
-			require.NoError(t, err)
-			hook := logtest.LogsUnderTestWithLogLevel(log.WarnLevel, t)
+func TestRecordsReadsRootOwnershipTXTForApex(t *testing.T) {
+	p := inmemory.NewInMemoryProvider()
+	require.NoError(t, p.CreateZone(testZone))
+	require.NoError(t, p.ApplyChanges(t.Context(), &plan.Changes{
+		Create: []*endpoint.Endpoint{
+			newEndpointWithOwner(testZone, "1.2.3.4", endpoint.RecordTypeA, "owner"),
+			newEndpointWithOwner(
+				"reg-a."+testZone,
+				"\"heritage=external-dns,external-dns/owner=owner\"",
+				endpoint.RecordTypeTXT,
+				"owner",
+			),
+		},
+	}))
 
-			for range 2 {
-				records, err := r.Records(t.Context())
-				require.NoError(t, err)
-				for _, ep := range records {
-					if ep.RecordType != endpoint.RecordTypeA {
-						continue
-					}
-					assert.Equal(t, "owner", ep.Labels[endpoint.OwnerLabelKey])
-					_, forced := ep.GetProviderSpecificProperty(providerSpecificForceUpdate)
-					assert.Equal(t, tc.forceUpdate, forced)
-				}
-			}
+	r, err := newRegistry(zoneFilterProvider{p}, "", "", "owner", 0, "", []string{endpoint.RecordTypeA}, nil, false, nil, "")
+	require.NoError(t, err)
 
-			warnings := 0
-			for _, e := range hook.AllEntries() {
-				if strings.Contains(e.Message, "is outside the provider zones") {
-					warnings++
-				}
-			}
-			assert.Equal(t, tc.expectedWarnings, warnings)
+	records, err := r.Records(t.Context())
+	require.NoError(t, err)
+
+	for _, ep := range records {
+		if ep.RecordType != endpoint.RecordTypeA {
+			continue
+		}
+		assert.Equal(t, "owner", ep.Labels[endpoint.OwnerLabelKey])
+		_, forced := ep.GetProviderSpecificProperty(providerSpecificForceUpdate)
+		assert.False(t, forced)
+	}
+}
+
+func TestRootTXTNameForAllRecordTypes(t *testing.T) {
+	p := inmemory.NewInMemoryProvider()
+	require.NoError(t, p.CreateZone(testZone))
+	r, err := newRegistry(zoneFilterProvider{p}, "", "", "owner", 0, "", nil, nil, false, nil, "")
+	require.NoError(t, err)
+
+	for _, recordType := range rootTXTRecordTypes {
+		t.Run(recordType, func(t *testing.T) {
+			apex := newEndpointWithOwner(testZone, "1.2.3.4", recordType, "owner")
+			name, ok := r.txtRecordName(apex)
+			require.True(t, ok)
+			assert.Equal(t, "reg-"+strings.ToLower(recordType)+"."+testZone, name)
+
+			subdomain := newEndpointWithOwner("foo."+testZone, "1.2.3.4", recordType, "owner")
+			name, ok = r.txtRecordName(subdomain)
+			require.True(t, ok)
+			assert.Equal(t, strings.ToLower(recordType)+"-foo."+testZone, name)
 		})
 	}
 }
 
-func TestApplyChangesWarnsTXTOutsideZones(t *testing.T) {
+func TestRecordsReadsRootTXTForAllRecordTypes(t *testing.T) {
+	for _, recordType := range rootTXTRecordTypes {
+		t.Run(recordType, func(t *testing.T) {
+			p := inmemory.NewInMemoryProvider()
+			require.NoError(t, p.CreateZone(testZone))
+
+			rootName := "reg-" + strings.ToLower(recordType) + "." + testZone
+			require.NoError(t, p.ApplyChanges(t.Context(), &plan.Changes{
+				Create: []*endpoint.Endpoint{
+					newEndpointWithOwner(testZone, "1.2.3.4", recordType, "owner"),
+					newEndpointWithOwner(
+						rootName,
+						"\"heritage=external-dns,external-dns/owner=owner\"",
+						endpoint.RecordTypeTXT,
+						"owner",
+					),
+				},
+			}))
+
+			r, err := newRegistry(
+				zoneFilterProvider{p},
+				"",
+				"",
+				"owner",
+				0,
+				"",
+				rootTXTRecordTypes,
+				nil,
+				false,
+				nil,
+				"",
+			)
+			require.NoError(t, err)
+
+			records, err := r.Records(t.Context())
+			require.NoError(t, err)
+
+			found := false
+			for _, ep := range records {
+				if ep.RecordType != recordType || ep.DNSName != testZone {
+					continue
+				}
+
+				found = true
+				assert.Equal(t, "owner", ep.Labels[endpoint.OwnerLabelKey])
+
+				_, forced := ep.GetProviderSpecificProperty(providerSpecificForceUpdate)
+				assert.False(t, forced)
+			}
+			assert.True(t, found)
+		})
+	}
+}
+
+func TestApplyChangesUsesRootTXTForApex(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		prefix string
-		dns    string
-		warns  bool
+		name    string
+		prefix  string
+		dns     string
+		wantTXT string
 	}{
-		{name: "apex with default prefix", dns: testZone, warns: true},
-		{name: "apex with dotted prefix", prefix: "%{record_type}-txt.", dns: testZone},
-		{name: "subdomain with default prefix", dns: "foo." + testZone},
+		{name: "apex with default prefix", dns: testZone, wantTXT: "reg-a." + testZone},
+		{name: "apex with dotted prefix", prefix: "%{record_type}-txt.", dns: testZone, wantTXT: "a-txt." + testZone},
+		{name: "subdomain with default prefix", dns: "foo." + testZone, wantTXT: "a-foo." + testZone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := inmemory.NewInMemoryProvider()
 			require.NoError(t, p.CreateZone(testZone))
 			r, err := newRegistry(zoneFilterProvider{p}, tc.prefix, "", "owner", 0, "", nil, nil, false, nil, "")
 			require.NoError(t, err)
-			hook := logtest.LogsUnderTestWithLogLevel(log.WarnLevel, t)
 
 			err = r.ApplyChanges(t.Context(), &plan.Changes{
 				Create: []*endpoint.Endpoint{newEndpointWithOwner(tc.dns, "1.2.3.4", endpoint.RecordTypeA, "")},
 			})
 			require.NoError(t, err)
 
-			msg := "is outside the provider zones"
-			if tc.warns {
-				logtest.TestHelperLogContains(msg, hook, t)
-			} else {
-				logtest.TestHelperLogNotContains(msg, hook, t)
+			records, err := p.Records(t.Context())
+			require.NoError(t, err)
+
+			var names []string
+			for _, record := range records {
+				if record.RecordType == endpoint.RecordTypeTXT {
+					names = append(names, record.DNSName)
+				}
 			}
+			assert.Contains(t, names, tc.wantTXT)
 		})
 	}
 }
