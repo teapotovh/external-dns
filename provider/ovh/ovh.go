@@ -161,6 +161,11 @@ func newProvider(
 	}, nil
 }
 
+// GetDomainFilter returns the domain filter configured for the provider.
+func (p *OVHProvider) GetDomainFilter() endpoint.DomainFilterInterface {
+	return p.domainFilter
+}
+
 // Records returns the list of records in all relevant zones.
 func (p *OVHProvider) Records(ctx context.Context) ([]*endpoint.Endpoint, error) {
 	zones, records, err := p.zonesRecords(ctx)
@@ -555,7 +560,7 @@ func couldBeLabel(e *endpoint.Endpoint) bool {
 		return false
 	}
 
-	if len(e.Targets) <= 0 {
+	if len(e.Targets) == 0 {
 		return false
 	}
 

@@ -251,6 +251,16 @@ func (im *TXTRegistry) Records(ctx context.Context) ([]*endpoint.Endpoint, error
 		}
 
 		endpointName, recordType := im.mapper.ToEndpointName(record.DNSName)
+		if recordType == "" {
+			// The affix mapper supports an apex-safe ownership name.
+			if rootMapper, ok := im.mapper.(interface {
+				ToEndpointNameFromRoot(string) (string, string, bool)
+			}); ok {
+				if name, rootType, ok := rootMapper.ToEndpointNameFromRoot(record.DNSName); ok {
+					endpointName, recordType = name, rootType
+				}
+			}
+		}
 		key := endpoint.EndpointKey{
 			DNSName:       endpointName,
 			RecordType:    recordType,
@@ -408,11 +418,16 @@ func (w onceWarner) warnf(format string, args ...any) {
 	log.Warn(msg)
 }
 
+// outsideZones reports whether the provider keeps dnsName but drops its ownership TXT txtName.
+func (im *TXTRegistry) outsideZones(dnsName, txtName string) bool {
+	zones := im.GetDomainFilter()
+	return zones.Match(dnsName) && !zones.Match(txtName)
+}
+
 // txtOutsideZones reports, and warns once, when the provider keeps dnsName but drops its ownership TXT txtName.
 // Typical case: a zone apex with the default TXT prefix.
 func (im *TXTRegistry) txtOutsideZones(dnsName, txtName string) bool {
-	zones := im.GetDomainFilter()
-	if !zones.Match(dnsName) || zones.Match(txtName) {
+	if !im.outsideZones(dnsName, txtName) {
 		return false
 	}
 	im.warned.warnf("Ownership TXT record %q for %q is outside the provider zones, so the provider cannot create it. "+
@@ -437,6 +452,14 @@ func (im *TXTRegistry) generateTXTRecord(r *endpoint.Endpoint) []*endpoint.Endpo
 func (im *TXTRegistry) txtRecordName(r *endpoint.Endpoint) (string, bool) {
 	// Key the TXT record on the endpoint's actual record type (e.g. "a-" for A ALIAS records).
 	name := strings.TrimSuffix(im.mapper.ToTXTName(r.DNSName, r.RecordType), ".")
+	if im.outsideZones(r.DNSName, name) {
+		// The affix mapper supports an apex-safe ownership name.
+		if rootMapper, ok := im.mapper.(interface {
+			ToRootTXTName(string, string) string
+		}); ok {
+			name = rootMapper.ToRootTXTName(r.DNSName, r.RecordType)
+		}
+	}
 	return name, endpoint.OverlongDNSLabel(name) == ""
 }
 

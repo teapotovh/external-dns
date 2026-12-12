@@ -121,6 +121,13 @@ func TestOvhZones(t *testing.T) {
 	client.AssertExpectations(t)
 }
 
+func TestOvhGetDomainFilter(t *testing.T) {
+	filter := endpoint.NewDomainFilter([]string{"example.com"})
+	provider := &OVHProvider{domainFilter: filter}
+
+	assert.Same(t, filter, provider.GetDomainFilter())
+}
+
 func TestOvhZoneRecords(t *testing.T) {
 	assert := assert.New(t)
 	client := new(mockOvhClient)
